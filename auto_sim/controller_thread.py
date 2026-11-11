@@ -11,10 +11,10 @@ from Controller import ControlOutput, VehicleState, compute, get_control, get_tr
 from mdf_logger import MdfLogger
 
 params = Parameters(
-    deltaT_s=0.1,
-    w_1=10.0,
-    w_2=20.0,
-    w_3=15.0,
+    deltaT_s=0.05,
+    w_1=50.0,
+    w_2=50.0,
+    w_3=13.5,
     w_a_x=0.01,
     w_r_dot=0.01,
     w_delta=3.0,
@@ -70,6 +70,8 @@ class ControllerThread:
                 dt_s = 0.0 if prev_time_s is None else time_s - prev_time_s
                 prev_time_s = time_s
                 solve_start_s = time.perf_counter()
+                # for _ in range(20):
+                #     compute(state, dt_s)
                 output = compute(state, dt_s)
                 solve_s = time.perf_counter() - solve_start_s
                 if output is not None:

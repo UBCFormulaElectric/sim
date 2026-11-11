@@ -227,16 +227,16 @@ def render_world(vehicle_state: VehicleState, cones: list[Cone], screen: pygame.
 	w, h = screen.get_width(), screen.get_height()
 
 	# grid for context
-	drawGrid(screen, vehicle_state)
+	# drawGrid(screen, vehicle_state)
 	# drawSplintSurface(screen, vehicle_state)
-	draw_projection_grid(screen, vehicle_state)
+	# draw_projection_grid(screen, vehicle_state)
 
 	# pygame.draw.circle(screen, "white", transform(0, 0, vehicle_state), 5)
 
-	draw_triangulation(screen, vehicle_state)
+	# draw_triangulation(screen, vehicle_state)
 	# draw_center_line(screen, vehicle_state)
 	# draw_path_projection(screen, vehicle_state)
-	draw_spline(screen, vehicle_state)
+	# draw_spline(screen, vehicle_state)
 
 	for cone in cones:
 		pygame.draw.circle(
