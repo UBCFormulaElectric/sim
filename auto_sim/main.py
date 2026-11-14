@@ -32,7 +32,7 @@ if platform.system() == "Windows":
         ctypes.windll.user32.SetProcessDPIAware()
 
 CONE_POSITIONS: list[Cone] = []
-with open("labels/0000075.txt", "r") as f:
+with open("labels/0000008.txt", "r") as f:
     lines = f.readlines()
     for line in lines:
         x, y, _, _, _, _, _, color = line.strip().split()
@@ -77,8 +77,6 @@ precompute_projection_grid()  # slow, so do it once now, before the controller t
 
 manual_control_output = ControlOutput(0, 0, 0)
 
-# tuned with tune.py (Gauss-Newton contouring cost, smoothed center line) for the 20 Hz controller and 5 ms sim step,
-# with A_X ±10: ~14.6 s laps from 45 of the 54 start positions
 plots = ControlPlots(params, ui_scale)
 logger = MdfLogger(params)
 # the sim, the controller and drawing each run on their own thread, at their own rate
@@ -86,7 +84,13 @@ sim = SimThread(vehicle_state, step_ms=5, logger=logger)  # steps vehicle_state 
 if any(getattr(args, field) is not None for field in ("x", "y", "psi", "v_x", "v_y", "r")):
     sim.toggle_pause()  # start paused when given initial conditions, to look at them first (P to go)
 controller = ControllerThread(sim.snapshot, period_s=1.0/20.0, logger=logger)  # solves from the sim's state at 20 Hz
+controller.set_paused(sim.manual_control)  # the sim starts in manual control, so only the first solve runs
 sim.start(lambda: controller.latest()[0], lambda: manual_control_output)  # drives with the controller's most recent plan
+
+def toggle_manual_control():
+    # the solver only runs with autosteer on. in manual control it is paused, and n runs one solve (to inspect its plan)
+    sim.toggle_manual_control()
+    controller.set_paused(sim.manual_control)
 
 def handle_key_down(key: int):
     match key:
@@ -94,7 +98,9 @@ def handle_key_down(key: int):
         case pygame.K_a: manual_control_output.delta = 0.2
         case pygame.K_w: manual_control_output.ax = 1
         case pygame.K_s: manual_control_output.ax = -1
-        case pygame.K_SPACE: sim.toggle_manual_control()
+        case pygame.K_n:
+            controller.step()  # one solve, if the solver is paused (does nothing otherwise)
+        case pygame.K_SPACE: toggle_manual_control()
         case pygame.K_p: sim.toggle_pause()
 
 def handle_key_up(key: int):

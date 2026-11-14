@@ -169,7 +169,7 @@ def draw_path_projection(screen: pygame.Surface, vehicle_state: VehicleState):
 
 projection_grid_surface: pygame.Surface | None = None
 projection_grid_origin = (0.0, 0.0)  # world (x_min, y_max), i.e. the top left corner of the surface
-def precompute_projection_grid(spacing_m: float = 1.0, margin_m: float = 5.0, radius_m: float = 0.15):
+def precompute_projection_grid(spacing_m: float = 0.5, margin_m: float = 5.0, radius_m: float = 0.10):
 	"""
 	Renders a grid of circles covering the track's bounding box (plus margin) onto a world-aligned surface, each
 	coloured by the hue of project(x, y) / center line length, i.e. where that point projects onto the center line.
@@ -229,7 +229,7 @@ def render_world(vehicle_state: VehicleState, cones: list[Cone], screen: pygame.
 	# grid for context
 	# drawGrid(screen, vehicle_state)
 	# drawSplintSurface(screen, vehicle_state)
-	# draw_projection_grid(screen, vehicle_state)
+	draw_projection_grid(screen, vehicle_state)
 
 	# pygame.draw.circle(screen, "white", transform(0, 0, vehicle_state), 5)
 

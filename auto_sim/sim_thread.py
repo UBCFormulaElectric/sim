@@ -45,6 +45,10 @@ class SimThread:
     def paused(self) -> bool:
         return self._paused
 
+    @property
+    def manual_control(self) -> bool:
+        return self._manual_control
+
     def toggle_pause(self):
         """freeze (or resume) the sim: the state and sim time stop advancing until unpaused. dumps the state on pausing"""
         # under the lock, so the dumped state is exactly the one the sim froze at (no step can land in between)

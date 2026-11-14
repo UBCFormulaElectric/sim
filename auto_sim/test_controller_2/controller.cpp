@@ -288,9 +288,9 @@ std::optional<sparse::Vec<double>> compute(const VehicleState& ve, const double 
         ControlVec<autodiff::dual> u_prev_dual = u_prev.cast<autodiff::dual>();
 
         StateVec<autodiff::dual> xi_prime_at;
-        const Eigen::Matrix<double, state_dims, state_dims> A_c = autodiff::jacobian(vehicle_model::xi_prime<autodiff::dual>, autodiff::wrt(x_prev_dual), autodiff::at(x_prev_dual, u_prev_dual), xi_prime_at);
-        const Eigen::Matrix<double, state_dims, control_dims> B_c = autodiff::jacobian(vehicle_model::xi_prime<autodiff::dual>, autodiff::wrt(u_prev_dual), autodiff::at(x_prev_dual, u_prev_dual), xi_prime_at);
-        const StateVec<double> g = vehicle_model::xi_prime(x_prev_dual, u_prev_dual).cast<double>() - A_c * x_prev - B_c * u_prev;
+        const Eigen::Matrix<double, state_dims, state_dims> A_c = autodiff::jacobian(vehicle_model::xi_prime_blended<autodiff::dual>, autodiff::wrt(x_prev_dual), autodiff::at(x_prev_dual, u_prev_dual), xi_prime_at);
+        const Eigen::Matrix<double, state_dims, control_dims> B_c = autodiff::jacobian(vehicle_model::xi_prime_blended<autodiff::dual>, autodiff::wrt(u_prev_dual), autodiff::at(x_prev_dual, u_prev_dual), xi_prime_at);
+        const StateVec<double> g = vehicle_model::xi_prime_blended(x_prev_dual, u_prev_dual).cast<double>() - A_c * x_prev - B_c * u_prev;
 
         static constexpr isize ee_s = state_dims + control_dims + 1;
         // must be explicitly zeroed (Eigen's {} leaves it uninitialized): the bottom rows have to be 0 for exp() to give the ZOH discretization

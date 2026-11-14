@@ -119,4 +119,45 @@ StateVec<T> xi_prime(const StateVec<T>& x, const ControlVec<T>& u) {
         u(3); // theta_dot
     return out;
 }
+
+// below KIN_BLEND_LOW_MPS the MPC plans with a kinematic bicycle model, above KIN_BLEND_HIGH_MPS with the full tire
+// model, and in between with a smooth mix of the two. at low speed the slip angle atan2(v_y + l*r, v_x) is huge for a
+// tiny v_y, so the tires saturate almost immediately, and the lateral dynamics have a pole at ~C/(m*v_x) (a few ms,
+// far shorter than the MPC step). a plan linearized there sees steering and v_y as having no effect, and the next solve
+// flips. the kinematic model instead ties v_y and r to the steering, so the planner cannot exploit them
+constexpr double KIN_BLEND_LOW_MPS = 3.0;
+constexpr double KIN_BLEND_HIGH_MPS = 5.0;
+constexpr double KIN_RELAX_S = 0.05; // time constant v_y and r relax toward their kinematic values with (~ one MPC step)
+
+// xi_prime with the kinematic model blended in at low speed, for the MPC only. the simulator keeps the full dynamics
+template <typename T>
+StateVec<T> xi_prime_blended(const StateVec<T>& x, const ControlVec<T>& u) {
+    using std::tan;
+    StateVec<T> out = xi_prime(x, u);
+
+    // smoothstep from 0 (kinematic) to 1 (dynamic), so the jacobians stay continuous through the blend
+    T s = (x(2) - KIN_BLEND_LOW_MPS) / (KIN_BLEND_HIGH_MPS - KIN_BLEND_LOW_MPS);
+    if (s <= 0) {
+        s = T(0.0);
+    } else if (s >= 1) {
+        return out;
+    }
+    // 0 < s < 1, note that f'(0) = f'(1) = 0, so the derivative is continuous at the blend boundaries
+    s = s * s * (3 - 2 * s);
+
+    using std::sqrt;
+    // kinematic bicycle (no tire slip): the car turns about the point on the rear axle line set by the steering.
+    // r = v_x*tan(delta)/l is bilinear, so around a stopped plan (v_x = 0, delta = 0) the linearization sees neither
+    // steering nor speed turn the car, and a car stopped at the wrong heading never plans its way out (seen: 85 s stuck).
+    // flooring the speed (smoothly, like the slip angle's) keeps some steering authority at standstill
+    const T v_y_kin = x(2) * tan(u(2)) / WHEELBASE_m * DIST_REAR_AXLE_CG_m;
+    const T v_y_dot_kin = (v_y_kin - x(3)) / KIN_RELAX_S;
+    out(3) = s * out(3) + (1 - s) * v_y_dot_kin;
+
+    const T v_x_floored = sqrt(x(2) * x(2) + SLIP_REGULARIZATION_SPEED_MPS * SLIP_REGULARIZATION_SPEED_MPS);
+    const T r_kin = v_x_floored * tan(u(2)) / WHEELBASE_m;
+    const T r_dot_kin = (r_kin - x(5)) / KIN_RELAX_S + u(1); // keep r_dot's (virtual yaw) control input in both models
+    out(5) = s * out(5) + (1 - s) * r_dot_kin;
+    return out;
+}
 }
