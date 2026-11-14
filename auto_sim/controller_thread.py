@@ -11,7 +11,7 @@ from Controller import ControlOutput, VehicleState, compute, get_control, get_tr
 from mdf_logger import MdfLogger
 
 params = Parameters(
-    deltaT_s=0.05,
+    deltaT_s=0.07,
     w_1=90.0, # crank this, cuz this reduces projection error. don't crank too high as this will cause numerical instability
     w_2=15.0, # how close you have to follow the line
     w_3=30, # how motivated you are to move forward

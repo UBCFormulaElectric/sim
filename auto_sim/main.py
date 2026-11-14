@@ -9,6 +9,7 @@ import argparse
 import ctypes
 import math
 import platform
+import yaml
 
 # optional initial conditions, e.g. `python main.py --x 3 --y -1.5 --v-x 8`. anything not given keeps its default: at
 # the origin, at rest, and (unless --psi is given) pointing along the center line. given any, the sim starts paused.
@@ -20,6 +21,8 @@ parser.add_argument("--psi", type=float, help="initial heading [rad], defaults t
 parser.add_argument("--v-x", type=float, help="initial longitudinal velocity [m/s]")
 parser.add_argument("--v-y", type=float, help="initial lateral velocity [m/s]")
 parser.add_argument("--r", type=float, help="initial yaw rate [rad/s]")
+parser.add_argument("--track", default="labels/0000017.txt",
+                    help="cone file: a labels/*.txt file, or an FSG style .yaml (e.g. FSG.yaml) [default: %(default)s]")
 args = parser.parse_args()
 
 # dpi awareness for windows - prevents blurry rendering on high dpi displays
@@ -31,13 +34,40 @@ if platform.system() == "Windows":
         # Windows 7/Vista
         ctypes.windll.user32.SetProcessDPIAware()
 
-CONE_POSITIONS: list[Cone] = []
-with open("labels/0000008.txt", "r") as f:
-    lines = f.readlines()
-    for line in lines:
-        x, y, _, _, _, _, _, color = line.strip().split()
-        cone_color = ConeColor.YELLOW if color == "Cone_Yellow" else ConeColor.BLUE
-        CONE_POSITIONS.append(Cone(float(x), float(y), cone_color))
+def load_label_cones(path: str) -> list[Cone]:
+    """a labels/*.txt file: one cone per line, `x y z w l h yaw Cone_Yellow|Cone_Blue`"""
+    cones = []
+    with open(path, "r") as f:
+        for line in f:
+            x, y, _, _, _, _, _, color = line.strip().split()
+            cone_color = ConeColor.YELLOW if color == "Cone_Yellow" else ConeColor.BLUE
+            cones.append(Cone(float(x), float(y), cone_color))
+    return cones
+
+def load_yaml_cones(path: str) -> tuple[list[Cone], tuple[float, float, float] | None]:
+    """
+    an FSG style track yaml (e.g. FSG.yaml): cones_left / cones_right as [x, y] lists, and starting_pose_front_wing
+    [x, y, yaw]. returns the cones and the starting pose (None if the file has none).
+    this sim has the yellow cones on the car's left and the blue on its right (like the label files), so left -> YELLOW
+    and right -> BLUE. orange cones (start/finish gates) are left out: the path only knows blue and yellow boundaries
+    """
+    with open(path, "r") as f:
+        track = yaml.safe_load(f)
+    cones = []
+    for key, color in (("cones_left", ConeColor.YELLOW), ("cones_right", ConeColor.BLUE)):
+        points = [(float(p[0]), float(p[1])) for p in track.get(key) or []]
+        # closed tracks repeat the first cone at the end, and a duplicate point would break the triangulation
+        if len(points) > 1 and math.dist(points[0], points[-1]) < 1e-6:
+            points.pop()
+        cones += [Cone(x, y, color) for x, y in points]
+    pose = track.get("starting_pose_front_wing")
+    return cones, (tuple(float(v) for v in pose[:3]) if pose else None)
+
+start_pose = None
+if args.track.endswith((".yaml", ".yml")):
+    CONE_POSITIONS, start_pose = load_yaml_cones(args.track)
+else:
+    CONE_POSITIONS = load_label_cones(args.track)
 
 # pygame setup
 pygame.init()
@@ -54,6 +84,10 @@ ui_scale = screen.get_width() / window.size[0]  # pixels per point, 2.0 on retin
 init(ui_scale)
 
 vehicle_state: VehicleState = VehicleState()
+if start_pose is not None:
+    # the yaml's starting position (of the front wing, close enough to the car's own position for a start). its yaw is
+    # ignored: the car is pointed along the center line below, unless --psi is given
+    vehicle_state.x, vehicle_state.y = start_pose[0], start_pose[1]
 for field in ("x", "y", "psi", "v_x", "v_y", "r"):
     if getattr(args, field) is not None:
         setattr(vehicle_state, field, getattr(args, field))

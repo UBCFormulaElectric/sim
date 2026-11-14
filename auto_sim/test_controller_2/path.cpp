@@ -3,6 +3,7 @@
 #include "scopetimer.hpp"
 #include <Eigen/Sparse>
 #include <Eigen/SparseCholesky>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <stdexcept>
@@ -159,6 +160,31 @@ void compute_path_from_percepted_cones() {
     center_points.reserve(_center_idxs.size());
     for (const size_t i : _center_idxs) {
         center_points.push_back(_centers[i]);
+    }
+    // the greedy ordering above runs either way round the loop, depending only on which midpoint it starts from, and
+    // the car drives in the direction of increasing arc length. this sim keeps the yellow cones on the car's left (and
+    // the blue on its right), so reverse the loop if most center points have the nearest yellow cone on their right
+    if (center_points.size() >= 3) {
+        int yellow_left_votes = 0;
+        for (size_t i = 0; i < center_points.size(); ++i) {
+            const Cone& p = center_points[i];
+            const Cone& q = center_points[(i + 1) % center_points.size()];
+            const Cone* nearest_yellow = nullptr;
+            double nearest_dist = std::numeric_limits<double>::max();
+            for (const Cone& c : cones) {
+                if (const double d = std::hypot(c.x - p.x, c.y - p.y); c.c == ConeColor::YELLOW && d < nearest_dist) {
+                    nearest_dist = d;
+                    nearest_yellow = &c;
+                }
+            }
+            if (nearest_yellow != nullptr) {
+                const double cross = (q.x - p.x) * (nearest_yellow->y - p.y) - (q.y - p.y) * (nearest_yellow->x - p.x);
+                yellow_left_votes += cross > 0 ? 1 : -1;
+            }
+        }
+        if (yellow_left_votes < 0) {
+            std::reverse(center_points.begin(), center_points.end());
+        }
     }
 
     // the center points are midpoints of cone pairs, so they zig-zag by a few tens of cm. interpolating them exactly
