@@ -11,15 +11,16 @@ from Controller import ControlOutput, VehicleState, compute, get_control, get_tr
 from mdf_logger import MdfLogger
 
 params = Parameters(
-    deltaT_s=0.07,
-    w_1=90.0, # crank this, cuz this reduces projection error. don't crank too high as this will cause numerical instability
-    w_2=15.0, # how close you have to follow the line
+    deltaT_s=0.05,
+    w_1=120.0, # crank this, cuz this reduces projection error. don't crank too high as this will cause numerical instability
+    w_2=15.0, # how close you have to follow the line (lateral error). below ~8 the car carries too much speed into corners and spins
     w_3=30, # how motivated you are to move forward
     w_a_x=0.01, # regularization 1
     w_r_dot=0.01, # regularization 2
     w_delta=3.0, # regularization 3
     w_v_theta=0.01, # regularization 4
     w_prox=500.0,
+    w_delta_rate=300.0, # steering rate. without it, repeated solves on one state (sim paused) march to a bang-bang steering plan
     A_X_MIN=-10.0, # minimum acceleration in x-direction
     A_X_MAX=10.0, # maximum acceleration in x-direction
     R_DOT_MIN=-0.5, # minimum yaw velocity

@@ -85,6 +85,7 @@ PYBIND11_MODULE(Controller, m, py::mod_gil_not_used()) {
         .def_readwrite("w_delta", &Parameters::w_delta)
         .def_readwrite("w_v_theta", &Parameters::w_v_theta)
         .def_readwrite("w_prox", &Parameters::w_prox)
+        .def_readwrite("w_delta_rate", &Parameters::w_delta_rate)
         .def_readwrite("A_X_MIN", &Parameters::A_X_MIN)
         .def_readwrite("A_X_MAX", &Parameters::A_X_MAX)
         .def_readwrite("R_DOT_MIN", &Parameters::R_DOT_MIN)

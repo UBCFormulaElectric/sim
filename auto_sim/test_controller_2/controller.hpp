@@ -18,6 +18,10 @@ struct Parameters {
     // trust region: pulls the steering towards the previous solution it was linearized around. without it, a plan that
     // saturates the tires is linearized where steering has no effect, and the next plan flips to the opposite extreme
     double w_prox = 0.0;
+    // steering rate: w_delta_rate/2 * (delta_i - delta_{i-1})^2 between steps, and between the first step and the steering
+    // the car is holding (the last returned control). without it the optimum (which repeated solves on one state converge
+    // to) is a twitchy bang-bang steering plan
+    double w_delta_rate = 0.0;
     double A_X_MIN = -1.0;
     double A_X_MAX = 1.0;
     double R_DOT_MIN = -0.0;

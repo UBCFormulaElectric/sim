@@ -66,31 +66,31 @@ struct MPCState {
     }
 };
 static_assert(sizeof(MPCState) == state_dims * sizeof(double), "MPCState size mismatch");
-struct MPCControl {
-    double a_x;
-    double r_dot;
-    double delta;
-    double v_theta;
-};
-static_assert(sizeof(MPCControl) == control_dims * sizeof(double), "MPCControl size mismatch");
-struct MPCParams {
-    double x;
-    double y;
-    double v_x;
-    double v_y;
-    double psi;
-    double r;
-    double theta;
-    double a_x;
-    double r_dot;
-    double delta;
-    double v_theta;
+// struct MPCControl {
+//     double a_x;
+//     double r_dot;
+//     double delta;
+//     double v_theta;
+// };
+// static_assert(sizeof(MPCControl) == control_dims * sizeof(double), "MPCControl size mismatch");
+// struct MPCParams {
+//     double x;
+//     double y;
+//     double v_x;
+//     double v_y;
+//     double psi;
+//     double r;
+//     double theta;
+//     double a_x;
+//     double r_dot;
+//     double delta;
+//     double v_theta;
 
-    MPCParams() = default;
-    MPCParams(const MPCState& s, const MPCControl& c)
-        : x(s.x), y(s.y), v_x(s.v_x), v_y(s.v_y), psi(s.psi), r(s.r), theta(s.theta), a_x(c.a_x), r_dot(c.r_dot), delta(c.delta), v_theta(c.v_theta) { }
-};
-static_assert(sizeof(MPCParams) == dims * sizeof(double), "MPCParams size mismatch");
+//     MPCParams() = default;
+//     MPCParams(const MPCState& s, const MPCControl& c)
+//         : x(s.x), y(s.y), v_x(s.v_x), v_y(s.v_y), psi(s.psi), r(s.r), theta(s.theta), a_x(c.a_x), r_dot(c.r_dot), delta(c.delta), v_theta(c.v_theta) { }
+// };
+// static_assert(sizeof(MPCParams) == dims * sizeof(double), "MPCParams size mismatch");
 
 // matrices
 sparse::SparseMat<double, isize>
@@ -102,10 +102,14 @@ Eigen::Matrix2<autodiff::dual2nd> RR(const autodiff::dual2nd& theta) {
     const Eigen::Vector2<autodiff::dual2nd> l_prime = spline_t_prime(theta);
     return (Eigen::Matrix2<autodiff::dual2nd>() << l_prime[0], -l_prime[1], l_prime[1], l_prime[0]).finished();
 }
+
+// note that this is a clever way of calculating w_1 * contour_cost(t)^2 + w_2 * projection_cost
 Eigen::Matrix2<autodiff::dual2nd> gamma(const autodiff::dual2nd& theta) {
     const Eigen::Matrix2<autodiff::dual2nd> W { { p.w_1, 0 }, { 0, p.w_2 } };
     const Eigen::Matrix2<autodiff::dual2nd> RR_theta = RR(theta);
-    return 1 / spline_t_prime(theta).squaredNorm() * RR_theta.transpose() * W * RR_theta;
+    // RR's columns are the tangent and normal, so RR^T e = (lag, contouring) error. the cost is e^T RR W RR^T e
+    // (RR^T W RR would rotate e the wrong way, swapping w_1 and w_2 on diagonal stretches of track)
+    return 1 / spline_t_prime(theta).squaredNorm() * RR_theta * W * RR_theta.transpose();
 }
 autodiff::dual2nd cost(const StateVec<autodiff::dual2nd>& state) {
     const autodiff::dual2nd& theta = state(6);
@@ -114,8 +118,25 @@ autodiff::dual2nd cost(const StateVec<autodiff::dual2nd>& state) {
     return autodiff::dual2nd(l_minus_x.transpose() * gamma(theta) * l_minus_x);
 }
 
+// integrate the MPC's model over one step from x with u held (RK4). the substeps keep it stable for the fast lateral
+// tire dynamics, whose time constant is ~10 ms just above the kinematic blend
+StateVec<double> rollout_step(const StateVec<double>& x, const ControlVec<double>& u) {
+    constexpr int substeps = 10;
+    const double h = p.deltaT_s / substeps;
+    StateVec<double> out = x;
+    for (int k = 0; k < substeps; k++) {
+        const StateVec<double> k1 = vehicle_model::xi_prime_blended<double>(out, u);
+        const StateVec<double> k2 = vehicle_model::xi_prime_blended<double>(out + h / 2 * k1, u);
+        const StateVec<double> k3 = vehicle_model::xi_prime_blended<double>(out + h / 2 * k2, u);
+        const StateVec<double> k4 = vehicle_model::xi_prime_blended<double>(out + h * k3, u);
+        out += h / 6 * (k1 + 2 * k2 + 2 * k3 + k4);
+    }
+    return out;
+}
+
 bool first_call = true;
 bool failed = false;
+double applied_delta = 0; // the steering of the last returned control, which the car holds until the next one
 }
 
 
@@ -124,6 +145,7 @@ void init(const std::optional<Parameters> pp) {
         p = pp.value();
     }
     first_call = true;
+    applied_delta = 0;
 
     // initialize the H, A, C matrices (memory wise I imagine)
     sparse::SparseMat<bool, isize> H_mask(n, n), A_mask(n_eq, n), C_mask(n_ineq, n);
@@ -138,6 +160,12 @@ void init(const std::optional<Parameters> pp) {
             }
             for (isize i = 0; i < control_dims; i++) {
                 H_triplet.emplace_back(dims * t + state_dims + i, dims * t + state_dims + i, true);
+            }
+            if (t > 0) {
+                // steering rate cost couples delta_t with delta_{t-1}
+                const isize d = state_dims + 2;
+                H_triplet.emplace_back(dims * t + d, dims * (t - 1) + d, true);
+                H_triplet.emplace_back(dims * (t - 1) + d, dims * t + d, true);
             }
         }
         H_mask.setFromTriplets(H_triplet.begin(), H_triplet.end());
@@ -241,6 +269,16 @@ std::optional<sparse::Vec<double>> compute(const VehicleState& ve, const double 
         // there is no previous solution to linearize around yet, so hold the current state across the horizon.
         // (an all zero seed puts v=0 into the dynamics, which makes the jacobians NaN)
         last_result = (Eigen::Matrix<double, dims, 1>() << ve_m, ControlVec<double>::Zero()).finished().replicate<T, 1>();
+    } else {
+        // the shifted plan assumes the car drove it for dt_s, which is only true while the controls are applied (not in
+        // manual control, or with the sim paused, or after a disturbance). linearizing around states the car is not in
+        // makes the QP wrong (the trust region even pulls the steering towards them), so re-roll the shifted controls
+        // through the model from the measured state. while the car follows the plan this changes little
+        last_result.segment<state_dims>(0) = ve_m;
+        for (isize i = 1; i < T; i++) {
+            last_result.segment<state_dims>(i * dims) = rollout_step(
+                last_result.segment<state_dims>((i - 1) * dims), last_result.segment<control_dims>((i - 1) * dims + state_dims));
+        }
     }
 
     for (isize i = 0; i < T; i++) {
@@ -319,9 +357,17 @@ std::optional<sparse::Vec<double>> compute(const VehicleState& ve, const double 
     // H and g persist between calls, so assign rather than accumulate
     constexpr isize delta_index = state_dims + 2;
     for (isize i = 0; i < T; i++) {
-        H.coeffRef(i * dims + delta_index, i * dims + delta_index) = p.w_delta + p.w_prox;
+        // the steering rate terms (delta_i - delta_{i-1})^2: delta_0 is paired with the held steering, the last step
+        // only with the one before it
+        const double rate_terms = i < T - 1 ? 2 : 1;
+        H.coeffRef(i * dims + delta_index, i * dims + delta_index) = p.w_delta + p.w_prox + rate_terms * p.w_delta_rate;
         g(i * dims + delta_index) = -p.w_prox * last_result(i * dims + delta_index);
+        if (i > 0) {
+            H.coeffRef(i * dims + delta_index, (i - 1) * dims + delta_index) = -p.w_delta_rate;
+            H.coeffRef((i - 1) * dims + delta_index, i * dims + delta_index) = -p.w_delta_rate;
+        }
     }
+    g(delta_index) -= p.w_delta_rate * applied_delta;
 
     // reward the progress made by the end of the horizon. rewarding theta at every step instead counts early progress
     // once per remaining step, which makes the pull towards speed grow with T^2 while the tracking costs only grow with T
@@ -336,9 +382,13 @@ std::optional<sparse::Vec<double>> compute(const VehicleState& ve, const double 
         std::cerr << "MPC QP did not converge: status " << static_cast<int>(qp.results.info.status)
                   << " after " << qp.results.info.iter << " iterations" << std::endl;
         failed = true;
+        // the failed iterate can be far outside the bounds (seen: a_x = 609), so never hand it to the car
+        first_call = false;
+        return std::nullopt;
     } else {
         // use qp.results.x to seed the next iteration
         last_result = qp.results.x.segment(0, T * dims);
+        applied_delta = qp.results.x(delta_index);
     }
 
     first_call = false;

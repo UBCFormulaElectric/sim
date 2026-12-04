@@ -127,7 +127,7 @@ StateVec<T> xi_prime(const StateVec<T>& x, const ControlVec<T>& u) {
 // flips. the kinematic model instead ties v_y and r to the steering, so the planner cannot exploit them
 constexpr double KIN_BLEND_LOW_MPS = 3.0;
 constexpr double KIN_BLEND_HIGH_MPS = 5.0;
-constexpr double KIN_RELAX_S = 0.07; // time constant v_y and r relax toward their kinematic values with (~ one MPC step)
+constexpr double KIN_RELAX_S = 0.05; // time constant v_y and r relax toward their kinematic values with (~ one MPC step)
 
 // xi_prime with the kinematic model blended in at low speed, for the MPC only. the simulator keeps the full dynamics
 template <typename T>
