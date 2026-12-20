@@ -4,7 +4,7 @@ from render import init, render_world, precompute_projection_grid
 from control_plots import ControlPlots
 from controller_thread import ControllerThread, params
 from sim_thread import SimThread
-from mdf_logger import MdfLogger
+# from mdf_logger import MdfLogger
 import argparse
 import ctypes
 import math
@@ -26,13 +26,13 @@ parser.add_argument("--track", default="labels/0000017.txt",
 args = parser.parse_args()
 
 # dpi awareness for windows - prevents blurry rendering on high dpi displays
-if platform.system() == "Windows":
-    try:
-        # Set DPI Awareness (Windows 10/8)
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except AttributeError:
-        # Windows 7/Vista
-        ctypes.windll.user32.SetProcessDPIAware()
+# if platform.system() == "Windows":
+#     try:
+#         # Set DPI Awareness (Windows 10/8)
+#         ctypes.windll.shcore.SetProcessDpiAwareness(2)
+#     except AttributeError:
+#         # Windows 7/Vista
+#         ctypes.windll.user32.SetProcessDPIAware()
 
 def load_label_cones(path: str) -> list[Cone]:
     """a labels/*.txt file: one cone per line, `x y z w l h yaw Cone_Yellow|Cone_Blue`"""
@@ -112,7 +112,8 @@ precompute_projection_grid()  # slow, so do it once now, before the controller t
 manual_control_output = ControlOutput(0, 0, 0)
 
 plots = ControlPlots(params, ui_scale)
-logger = MdfLogger(params)
+# logger = MdfLogger(params)
+logger = None
 # the sim, the controller and drawing each run on their own thread, at their own rate
 sim = SimThread(vehicle_state, step_ms=5, logger=logger)  # steps vehicle_state in real time
 if any(getattr(args, field) is not None for field in ("x", "y", "psi", "v_x", "v_y", "r")):

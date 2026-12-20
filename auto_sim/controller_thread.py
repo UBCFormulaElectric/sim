@@ -11,7 +11,7 @@ from Controller import ControlOutput, VehicleState, compute, get_control, get_tr
 from mdf_logger import MdfLogger
 
 params = Parameters(
-    deltaT_s=0.05,
+    deltaT_s=0.1,
     w_1=120.0, # crank this, cuz this reduces projection error. don't crank too high as this will cause numerical instability
     w_2=15.0, # how close you have to follow the line (lateral error). below ~8 the car carries too much speed into corners and spins
     w_3=30, # how motivated you are to move forward
@@ -121,6 +121,8 @@ class ControllerThread:
                 #     compute(state, dt_s)
                 output = compute(state, dt_s)
                 solve_s = time.perf_counter() - solve_start_s
+                if 2*solve_s > self._period_s:
+                    print(f"CONTROLLER SOLVE TOO SLOW: dt = {dt_s:.3f} s, solve time = {solve_s:.3f} s")
                 if output is not None:
                     plan = (get_control(output), get_trajectory(output))
                     # write_matrices_to_file("matrices.txt")
