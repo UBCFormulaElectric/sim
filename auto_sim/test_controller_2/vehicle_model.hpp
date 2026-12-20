@@ -127,11 +127,12 @@ StateVec<T> xi_prime(const StateVec<T>& x, const ControlVec<T>& u) {
 // flips. the kinematic model instead ties v_y and r to the steering, so the planner cannot exploit them
 constexpr double KIN_BLEND_LOW_MPS = 3.0;
 constexpr double KIN_BLEND_HIGH_MPS = 5.0;
-constexpr double KIN_RELAX_S = 0.1; // time constant v_y and r relax toward their kinematic values with (~ one MPC step)
 
-// xi_prime with the kinematic model blended in at low speed, for the MPC only. the simulator keeps the full dynamics
+// xi_prime with the kinematic model blended in at low speed, for the MPC only. the simulator keeps the full dynamics.
+// relax_s is the time constant v_y and r relax toward their kinematic values with: the MPC passes its step length
+// (Parameters::deltaT_s), so the kinematic state settles within about one planning step whatever deltaT_s is
 template <typename T>
-StateVec<T> xi_prime_blended(const StateVec<T>& x, const ControlVec<T>& u) {
+StateVec<T> xi_prime_blended(const StateVec<T>& x, const ControlVec<T>& u, const double relax_s) {
     using std::tan;
     StateVec<T> out = xi_prime(x, u);
 
@@ -151,12 +152,12 @@ StateVec<T> xi_prime_blended(const StateVec<T>& x, const ControlVec<T>& u) {
     // steering nor speed turn the car, and a car stopped at the wrong heading never plans its way out (seen: 85 s stuck).
     // flooring the speed (smoothly, like the slip angle's) keeps some steering authority at standstill
     const T v_y_kin = x(2) * tan(u(2)) / WHEELBASE_m * DIST_REAR_AXLE_CG_m;
-    const T v_y_dot_kin = (v_y_kin - x(3)) / KIN_RELAX_S;
+    const T v_y_dot_kin = (v_y_kin - x(3)) / relax_s;
     out(3) = s * out(3) + (1 - s) * v_y_dot_kin;
 
     const T v_x_floored = sqrt(x(2) * x(2) + SLIP_REGULARIZATION_SPEED_MPS * SLIP_REGULARIZATION_SPEED_MPS);
     const T r_kin = v_x_floored * tan(u(2)) / WHEELBASE_m;
-    const T r_dot_kin = (r_kin - x(5)) / KIN_RELAX_S + u(1); // keep r_dot's (virtual yaw) control input in both models
+    const T r_dot_kin = (r_kin - x(5)) / relax_s + u(1); // keep r_dot's (virtual yaw) control input in both models
     out(5) = s * out(5) + (1 - s) * r_dot_kin;
     return out;
 }

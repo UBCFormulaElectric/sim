@@ -9,15 +9,17 @@ from colorsys import hsv_to_rgb
 
 PIXELS_PER_M = 	20.0
 UI_SCALE = 1.0  # physical pixels per OS point, 2.0 on retina displays
+TRAJECTORY_RIBBON = False  # draw the predicted trajectory as a blue band (drawTrajectoryRibbon) instead of a line with dots
 w: int
 h: int
 
 car: pygame.Surface
 vignette: pygame.Surface
 
-def init(ui_scale: float = 1.0):
-	global car, vignette, UI_SCALE, PIXELS_PER_M
+def init(ui_scale: float = 1.0, trajectory_ribbon: bool = False):
+	global car, vignette, UI_SCALE, PIXELS_PER_M, TRAJECTORY_RIBBON
 	UI_SCALE = ui_scale
+	TRAJECTORY_RIBBON = trajectory_ribbon
 	PIXELS_PER_M *= ui_scale
 	car = pygame.image.load('fsae.png').convert_alpha()
 	vignette_image = pygame.image.load('vignette.png').convert_alpha()
@@ -115,6 +117,88 @@ def drawTrajectory(screen: pygame.Surface, trajectory: list[VehicleState], vehic
 	pygame.draw.lines(screen, color, False, points, round(2 * UI_SCALE))
 	for point in points:
 		pygame.draw.circle(screen, color, point, 4 * UI_SCALE)
+
+# the ribbon style of the predicted trajectory (TRAJECTORY_RIBBON): a car wide translucent blue band, solid near the car
+# and fading out towards the end of the horizon, with a soft glow along its edges
+RIBBON_SAMPLES_PER_STEP = 4  # the plan's points are up to ~2 m apart at speed, so smooth between them
+RIBBON_FADE_START = 0.25  # fraction of the plan's length after which the band starts fading out
+# (width as a multiple of the car's, color, alpha). drawn in order, each replacing the pixels of the one before it, so the
+# wide faint layers only show past the edge of the narrower ones: a stepped approximation of a blurred edge
+RIBBON_LAYERS = [
+	# (2.0, (70, 150, 255), 12),
+	# (1.75, (70, 150, 255), 25),
+	# (1.5, (70, 150, 255), 45),
+	# (1.3, (70, 150, 255), 75),
+	(1.12, (60, 140, 255), 120),
+	(1.0, (35, 110, 255), 215),
+]
+
+def _catmull_rom(points: np.ndarray, samples: int) -> np.ndarray:
+	"""a smooth curve through `points` (N, 2): `samples` points per segment, ending at the last point"""
+	# repeat the end points, so the curve starts and ends at them
+	p = np.vstack([points[:1], points, points[-1:]])
+	t = np.linspace(0, 1, samples, endpoint=False)[:, None]
+	t2, t3 = t * t, t * t * t
+	segments = []
+	for i in range(1, len(p) - 2):
+		p0, p1, p2, p3 = p[i - 1], p[i], p[i + 1], p[i + 2]
+		segments.append(0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (3 * p1 - p0 - 3 * p2 + p3) * t3))
+	segments.append(points[-1:])
+	return np.vstack(segments)
+
+def _to_screen(xy: np.ndarray, vehicle_state: VehicleState) -> np.ndarray:
+	"""transform() for an (N, 2) array of points, as floats"""
+	a = -vehicle_state.psi + np.pi / 2
+	rel = xy - (vehicle_state.x, vehicle_state.y)
+	rotated_x = np.cos(a) * rel[:, 0] - np.sin(a) * rel[:, 1]
+	rotated_y = np.sin(a) * rel[:, 0] + np.cos(a) * rel[:, 1]
+	return np.column_stack([w / 2 + rotated_x * PIXELS_PER_M, h * 0.67 - rotated_y * PIXELS_PER_M])
+
+def drawTrajectoryRibbon(screen: pygame.Surface, trajectory: list[VehicleState], vehicle_state: VehicleState):
+	"""
+	Draws the future states predicted by the controller as a band the width of the car, like a driver assistance display
+	"""
+	if len(trajectory) < 2:
+		return
+	path = _catmull_rom(np.array([(s.x, s.y) for s in trajectory]), RIBBON_SAMPLES_PER_STEP)
+	seg_len = np.hypot(*np.diff(path, axis=0).T)
+	length = seg_len.sum()
+	if length < 0.1:
+		return  # parked: nothing to show
+	# offset the path sideways along its normal. a stationary stretch (e.g. the start of a plan from standstill) has no
+	# tangent, so it borrows the nearest one before it, or the first one if there is none before it
+	tangent = np.gradient(path, axis=0)
+	norm = np.hypot(*tangent.T)
+	good = norm > 1e-6
+	use = np.maximum.accumulate(np.where(good, np.arange(len(path)), -1))
+	use[use < 0] = np.argmax(good)
+	tangent = tangent[use] / norm[use, None]
+	normal = np.column_stack([-tangent[:, 1], tangent[:, 0]])
+	# 1 near the car, fading to 0 at the end of the horizon (smoothstep, by distance along the path)
+	s = np.concatenate([[0.0], np.cumsum(seg_len)]) / length
+	f = np.clip((s - RIBBON_FADE_START) / (1 - RIBBON_FADE_START), 0, 1)
+	fade = 1 - f * f * (3 - 2 * f)
+
+	# draw onto a surface just big enough for the band, then blend that onto the screen in one go
+	layers = []
+	for width_scale, color, alpha in RIBBON_LAYERS:
+		half_width = width_scale * VEHICLE_WIDTH_M / 2
+		left = _to_screen(path + half_width * normal, vehicle_state)
+		right = _to_screen(path - half_width * normal, vehicle_state)
+		layers.append((left, right, color, alpha))
+	corners = np.vstack([np.vstack([l, r]) for l, r, _, _ in layers])
+	origin = np.floor(corners.min(axis=0)) - 1
+	size = np.ceil(corners.max(axis=0) - origin) + 2
+	if size[0] > 4 * w or size[1] > 4 * h:
+		return  # a diverged plan: not worth a huge surface
+	overlay = pygame.Surface((int(size[0]), int(size[1])), pygame.SRCALPHA)
+	for left, right, color, alpha in layers:
+		left, right = left - origin, right - origin
+		for i in range(len(path) - 1):
+			a = round(alpha * (fade[i] + fade[i + 1]) / 2)
+			if a > 0:
+				pygame.draw.polygon(overlay, (*color, a), (left[i], left[i + 1], right[i + 1], right[i]))
+	screen.blit(overlay, origin)
 
 def draw_triangulation(screen: pygame.Surface, vehicle_state: VehicleState):
 	cones = get_cones()
@@ -233,10 +317,10 @@ def render_world(vehicle_state: VehicleState, cones: list[Cone], screen: pygame.
 
 	# pygame.draw.circle(screen, "white", transform(0, 0, vehicle_state), 5)
 
-	draw_triangulation(screen, vehicle_state)
+	# draw_triangulation(screen, vehicle_state)
 	# draw_center_line(screen, vehicle_state)
 	# draw_path_projection(screen, vehicle_state)
-	draw_spline(screen, vehicle_state)
+	# draw_spline(screen, vehicle_state)
 
 	for cone in cones:
 		pygame.draw.circle(
@@ -245,7 +329,10 @@ def render_world(vehicle_state: VehicleState, cones: list[Cone], screen: pygame.
 		)
 
 	# DRAW PREDICTED TRAJECTORY
-	drawTrajectory(screen, trajectory, vehicle_state)
+	if TRAJECTORY_RIBBON:
+		drawTrajectoryRibbon(screen, trajectory, vehicle_state)
+	else:
+		drawTrajectory(screen, trajectory, vehicle_state)
 
 	car_rotated = pygame.transform.rotate(car,-90)
 	scale_factor = VEHICLE_WIDTH_M / car_rotated.get_width() * PIXELS_PER_M

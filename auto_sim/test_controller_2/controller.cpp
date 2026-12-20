@@ -118,6 +118,13 @@ autodiff::dual2nd cost(const StateVec<autodiff::dual2nd>& state) {
     return autodiff::dual2nd(l_minus_x.transpose() * gamma(theta) * l_minus_x);
 }
 
+// the model the MPC plans with: the full dynamics, blended into a kinematic bicycle at low speed whose v_y and r settle
+// over one planning step
+template <typename S>
+StateVec<S> mpc_model(const StateVec<S>& x, const ControlVec<S>& u) {
+    return vehicle_model::xi_prime_blended<S>(x, u, p.deltaT_s);
+}
+
 // integrate the MPC's model over one step from x with u held (RK4). the substeps keep it stable for the fast lateral
 // tire dynamics, whose time constant is ~10 ms just above the kinematic blend
 StateVec<double> rollout_step(const StateVec<double>& x, const ControlVec<double>& u) {
@@ -125,14 +132,42 @@ StateVec<double> rollout_step(const StateVec<double>& x, const ControlVec<double
     const double h = p.deltaT_s / substeps;
     StateVec<double> out = x;
     for (int k = 0; k < substeps; k++) {
-        const StateVec<double> k1 = vehicle_model::xi_prime_blended<double>(out, u);
-        const StateVec<double> k2 = vehicle_model::xi_prime_blended<double>(out + h / 2 * k1, u);
-        const StateVec<double> k3 = vehicle_model::xi_prime_blended<double>(out + h / 2 * k2, u);
-        const StateVec<double> k4 = vehicle_model::xi_prime_blended<double>(out + h * k3, u);
+        const StateVec<double> k1 = mpc_model<double>(out, u);
+        const StateVec<double> k2 = mpc_model<double>(out + h / 2 * k1, u);
+        const StateVec<double> k3 = mpc_model<double>(out + h / 2 * k2, u);
+        const StateVec<double> k4 = mpc_model<double>(out + h * k3, u);
         out += h / 6 * (k1 + 2 * k2 + 2 * k3 + k4);
     }
     return out;
 }
+
+// the seed when there is no usable previous solution: a slow, straight trajectory forward from x0 (speed up to
+// SEED_SPEED_MPS, or keep the speed the car already has, with the steering centered), rolled out through the model so
+// the seed's states are the ones its controls actually produce. holding x0 across the horizon instead (with zero
+// controls) asks the linearization for states the controls don't produce as soon as the car is moving, and gives theta
+// no progress to linearize the contouring cost around
+constexpr double SEED_SPEED_MPS = 1.0;
+Eigen::Matrix<double, T * dims, 1> slow_forward_seed(const StateVec<double>& x0) {
+    Eigen::Matrix<double, T * dims, 1> seed;
+    const double v_target = std::max(x0(2), SEED_SPEED_MPS);
+    StateVec<double> x = x0;
+    for (isize i = 0; i < T; i++) {
+        const ControlVec<double> u {
+            std::clamp((v_target - x(2)) / p.deltaT_s, p.A_X_MIN, p.A_X_MAX),
+            0.0,
+            std::clamp(0.0, p.DELTA_MIN, p.DELTA_MAX),
+            std::clamp(x(2), p.V_THETA_MIN, p.V_THETA_MAX), // driving straight along the center line it starts on
+        };
+        seed.segment<dims>(i * dims) << x, u;
+        x = rollout_step(x, u);
+    }
+    return seed;
+}
+
+// the previous solution is thrown away (and the seed rebuilt like on the first call) when the car is further than this
+// from where that solution says it is now. while the car drives the plan it stays within centimeters of it, so this only
+// happens when something else moved it: manual control before autosteer is turned on, a disturbance, a spin
+constexpr double RESEED_DISTANCE_M = 1.0;
 
 bool first_call = true;
 bool failed = false;
@@ -236,6 +271,7 @@ std::optional<sparse::Vec<double>> compute(const VehicleState& ve, const double 
     assert(qp_optional.has_value());
     sparse::QP<double, isize>& qp = qp_optional.value();
 
+    bool reseed = first_call;
     if (not first_call) {
         // the previous solution started dt_s ago, so shift it forward in time to line it up with the current state.
         // steps are linearly interpolated, and the final step is held past the end of the previous horizon
@@ -246,11 +282,19 @@ std::optional<sparse::Vec<double>> compute(const VehicleState& ve, const double 
             const double frac = s - static_cast<double>(k);
             last_result.segment<dims>(i * dims) = (1 - frac) * prev.segment<dims>(k * dims) + frac * prev.segment<dims>((k + 1) * dims);
         }
+        // the shift assumes the car drove the plan. if it didn't (e.g. it sat in manual control while sim time ran, so
+        // the shifted plan has it 20 m further along), the plan's theta seeds the projection onto the wrong part of the
+        // track and its controls belong to a different state, so start over from the measured state instead
+        const double miss_m = (last_result.segment<2>(0) - Eigen::Vector2d(ve.x, ve.y)).norm();
+        if (miss_m > RESEED_DISTANCE_M) {
+            std::cerr << "MPC: car is " << miss_m << " m from its plan, reseeding" << std::endl;
+            reseed = true;
+        }
     }
 
     double theta = 0;
-    if (first_call) {
-        // there is nothing to seed the projection with, so use the robust (but slow) global search
+    if (reseed) {
+        // there is nothing (trustworthy) to seed the projection with, so use the robust (but slow) global search
         theta = project(ve.x, ve.y);
     } else {
         // the shifted previous solution's progress at the current time is a good seed for the fast local search.
@@ -265,10 +309,9 @@ std::optional<sparse::Vec<double>> compute(const VehicleState& ve, const double 
     const StateVec<double> ve_m = MPCState::from(ve, theta).into();
     b.segment(0, state_dims) = ve_m;
 
-    if (first_call) {
-        // there is no previous solution to linearize around yet, so hold the current state across the horizon.
-        // (an all zero seed puts v=0 into the dynamics, which makes the jacobians NaN)
-        last_result = (Eigen::Matrix<double, dims, 1>() << ve_m, ControlVec<double>::Zero()).finished().replicate<T, 1>();
+    if (reseed) {
+        // there is no previous solution to linearize around, so linearize around driving slowly forward
+        last_result = slow_forward_seed(ve_m);
     } else {
         // the shifted plan assumes the car drove it for dt_s, which is only true while the controls are applied (not in
         // manual control, or with the sim paused, or after a disturbance). linearizing around states the car is not in
@@ -326,9 +369,9 @@ std::optional<sparse::Vec<double>> compute(const VehicleState& ve, const double 
         ControlVec<autodiff::dual> u_prev_dual = u_prev.cast<autodiff::dual>();
 
         StateVec<autodiff::dual> xi_prime_at;
-        const Eigen::Matrix<double, state_dims, state_dims> A_c = autodiff::jacobian(vehicle_model::xi_prime_blended<autodiff::dual>, autodiff::wrt(x_prev_dual), autodiff::at(x_prev_dual, u_prev_dual), xi_prime_at);
-        const Eigen::Matrix<double, state_dims, control_dims> B_c = autodiff::jacobian(vehicle_model::xi_prime_blended<autodiff::dual>, autodiff::wrt(u_prev_dual), autodiff::at(x_prev_dual, u_prev_dual), xi_prime_at);
-        const StateVec<double> g = vehicle_model::xi_prime_blended(x_prev_dual, u_prev_dual).cast<double>() - A_c * x_prev - B_c * u_prev;
+        const Eigen::Matrix<double, state_dims, state_dims> A_c = autodiff::jacobian(mpc_model<autodiff::dual>, autodiff::wrt(x_prev_dual), autodiff::at(x_prev_dual, u_prev_dual), xi_prime_at);
+        const Eigen::Matrix<double, state_dims, control_dims> B_c = autodiff::jacobian(mpc_model<autodiff::dual>, autodiff::wrt(u_prev_dual), autodiff::at(x_prev_dual, u_prev_dual), xi_prime_at);
+        const StateVec<double> g = mpc_model<autodiff::dual>(x_prev_dual, u_prev_dual).cast<double>() - A_c * x_prev - B_c * u_prev;
 
         static constexpr isize ee_s = state_dims + control_dims + 1;
         // must be explicitly zeroed (Eigen's {} leaves it uninitialized): the bottom rows have to be 0 for exp() to give the ZOH discretization

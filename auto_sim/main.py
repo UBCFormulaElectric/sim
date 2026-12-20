@@ -23,6 +23,9 @@ parser.add_argument("--v-y", type=float, help="initial lateral velocity [m/s]")
 parser.add_argument("--r", type=float, help="initial yaw rate [rad/s]")
 parser.add_argument("--track", default="labels/0000017.txt",
                     help="cone file: a labels/*.txt file, or an FSG style .yaml (e.g. FSG.yaml) [default: %(default)s]")
+parser.add_argument("--trajectory-ribbon", action="store_true",
+                    help="draw the predicted trajectory as a translucent blue band the width of the car, fading out along the plan, "
+                         "instead of a line with dots")
 args = parser.parse_args()
 
 # dpi awareness for windows - prevents blurry rendering on high dpi displays
@@ -81,7 +84,7 @@ clock = pygame.time.Clock()
 running = True
 ui_scale = screen.get_width() / window.size[0]  # pixels per point, 2.0 on retina
 # ui_scale = 1.0
-init(ui_scale)
+init(ui_scale, trajectory_ribbon=args.trajectory_ribbon)
 
 vehicle_state: VehicleState = VehicleState()
 if start_pose is not None:
@@ -177,7 +180,8 @@ try:
 finally:
     sim.stop()
     controller.stop()
-    log_path = logger.save()
-    if log_path is not None:
-        print(f"logged to {log_path}")
+    if logger is not None:
+        log_path = logger.save()
+        if log_path is not None:
+            print(f"logged to {log_path}")
     pygame.quit()
